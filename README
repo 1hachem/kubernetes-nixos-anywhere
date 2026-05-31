@@ -1,0 +1,118 @@
+# NixOS Kubernetes on Proxmox
+
+A NixOS flake deploying a Kubernetes cluster onto Proxmox VMs using [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
+
+## Configurations
+
+| Flake target | Role | File |
+|---|---|---|
+| `#k8s-master` | Kubernetes control plane + worker (single-node) | `k8s-master.nix` |
+| `#k8s-worker` | Kubernetes worker node | `k8s-worker.nix` |
+
+The cluster uses `services.kubernetes` (fully declarative, no kubeadm) with Flannel CNI and CoreDNS.
+
+---
+
+## Prerequisites
+
+**On your local machine:**
+
+```bash
+# Enter the dev shell — provides nixos-anywhere and kubectl
+nix develop
+```
+
+**Proxmox VMs** — create one VM per role with:
+- OS: boot from NixOS minimal ISO (or any Linux with kexec — e.g. Ubuntu)
+- Disk: `sda`, ≥ 20 GB
+- RAM: ≥ 2 GB (master), ≥ 1.5 GB (worker)
+- Network: bridged, static or DHCP-reserved IPs
+- SSH access as `root` (Proxmox cloud-init or manual key injection)
+- **Initial VM username must be `admin`** — the NixOS configs create an `admin` user and the Taskfile connects as `admin` post-deploy. If your live OS uses a different username, update `USER` in `Taskfile.yml`.
+
+**Default IPs** (edit `k8s-master.nix` and `k8s-worker.nix` to match your network):
+
+| Node | Hostname | IP |
+|---|---|---|
+| Master | `k8s-master` | `192.168.1.19` |
+| Worker | `k8s-worker` | `192.168.100.11` |
+
+---
+
+## Deploy
+
+### 1. Deploy the master node
+
+```bash
+nixos-anywhere --flake .#k8s-master \
+  -i ~/.ssh/id_ed25519 \
+  --target-host root@192.168.1.19
+```
+
+nixos-anywhere will:
+1. kexec into a NixOS installer on the live VM
+2. Partition and format `/dev/sda` via disko
+3. Install NixOS with the Kubernetes master config
+4. Reboot
+
+### 2. Deploy worker nodes
+
+```bash
+nixos-anywhere --flake .#k8s-worker \
+  -i ~/.ssh/id_ed25519 \
+  --target-host root@192.168.100.11
+```
+
+Repeat with a different IP for each additional worker. Each worker resolves
+`k8s-master` via the `networking.extraHosts` entry — no DNS required.
+
+### 3. Copy kubeconfig
+
+After the master reboots:
+
+```bash
+scp admin@192.168.1.19:/etc/kubernetes/cluster-admin.kubeconfig ~/.kube/config
+kubectl get nodes
+```
+
+---
+
+## Update an existing node
+
+```bash
+nixos-rebuild switch --flake .#k8s-master --target-host admin@192.168.1.19 --use-remote-sudo
+nixos-rebuild switch --flake .#k8s-worker --target-host admin@192.168.100.11 --use-remote-sudo
+```
+
+---
+
+## Networking
+
+| Port | Protocol | Purpose |
+|---|---|---|
+| 6443 | TCP | Kubernetes API server |
+| 2379–2380 | TCP | etcd |
+| 10250 | TCP | Kubelet API |
+| 10257 | TCP | kube-controller-manager |
+| 10259 | TCP | kube-scheduler |
+| 8472 | UDP | Flannel VXLAN |
+| 30000–32767 | TCP | NodePort services |
+
+Pod CIDR: `10.244.0.0/16` (Flannel default)  
+Service CIDR: `10.96.0.0/12`
+
+---
+
+## Customising
+
+**Change node IPs** — edit the `masterIP` and `networking.extraHosts` in both
+`k8s-master.nix` and `k8s-worker.nix`.
+
+**Add workers** — add another `k8s-workerN` entry in `flake.nix` pointing at
+`k8s-worker.nix` (or a copy with a different hostname).
+
+**SSH keys** — replace the `openssh.authorizedKeys.keys` value in each config
+with your own public key.
+
+**Disk device** — if Proxmox presents the disk as `/dev/vda` instead of
+`/dev/sda`, update `disk-config.nix` accordingly.

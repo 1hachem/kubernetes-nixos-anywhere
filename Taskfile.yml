@@ -1,0 +1,48 @@
+version: "3"
+
+vars:
+  MASTER_IP: "192.168.1.19"
+  WORKER_IP: "192.168.100.11"
+  SSH_KEY: "~/.ssh/id_ed25519"
+  USER: "admin"
+  SSH_OPTS: "-i {{.SSH_KEY}} -o IdentitiesOnly=yes"
+
+tasks:
+  deploy-master:
+    desc: "Deploy k8s-master via nixos-anywhere (wipes disk)"
+    cmds:
+      - nixos-anywhere --flake .#k8s-master -i {{.SSH_KEY}} --ssh-option IdentitiesOnly=yes --target-host {{.USER}}@{{.MASTER_IP}}
+
+  deploy-worker:
+    desc: "Deploy k8s-worker via nixos-anywhere (wipes disk)"
+    cmds:
+      - nixos-anywhere --flake .#k8s-worker -i {{.SSH_KEY}} --ssh-option IdentitiesOnly=yes --target-host {{.USER}}@{{.WORKER_IP}}
+
+  deploy-all:
+    desc: "Deploy master then worker"
+    cmds:
+      - task: deploy-master
+      - task: deploy-worker
+
+  switch-master:
+    desc: "Apply updated config to running master"
+    cmds:
+      - nixos-rebuild switch --flake .#k8s-master --target-host {{.USER}}@{{.MASTER_IP}} --use-remote-sudo
+
+  switch-worker:
+    desc: "Apply updated config to running worker"
+    cmds:
+      - nixos-rebuild switch --flake .#k8s-worker --target-host {{.USER}}@{{.WORKER_IP}} --use-remote-sudo
+
+  switch-all:
+    desc: "Apply updated config to both nodes"
+    cmds:
+      - task: switch-master
+      - task: switch-worker
+
+  kubeconfig:
+    desc: "Fetch kubeconfig from master into ~/.kube/config"
+    cmds:
+      - mkdir -p ~/.kube
+      - scp {{.SSH_OPTS}} {{.USER}}@{{.MASTER_IP}}:/etc/kubernetes/cluster-admin.kubeconfig ~/.kube/config
+      - echo "kubeconfig saved to ~/.kube/config"
